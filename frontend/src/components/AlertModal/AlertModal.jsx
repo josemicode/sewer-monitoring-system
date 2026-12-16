@@ -2,17 +2,16 @@ import React, { useState, useEffect } from 'react';
 import styles from './AlertModal.module.css';
 
 const AlertModal = ({ message }) => {
-    const [visible, setVisible] = useState(false);
+    const [hiddenMessage, setHiddenMessage] = useState(null);
+    const visible = Boolean(message) && message !== hiddenMessage;
 
     useEffect(() => {
-        if (message) {
-            setVisible(true);
-            const timer = setTimeout(() => setVisible(false), 5000);
-            return () => clearTimeout(timer);
-        }
+        if (!message) return;
+        const timer = setTimeout(() => setHiddenMessage(message), 5000);
+        return () => clearTimeout(timer);
     }, [message]);
 
-    if (!visible || !message) return null;
+    if (!visible) return null;
 
     return (
         <div className={styles.modal}>
@@ -28,7 +27,7 @@ const AlertModal = ({ message }) => {
                         <span>Threshold: {message.threshold}</span>
                     </div>
                 </div>
-                <button onClick={() => setVisible(false)} className={styles.close}>
+                <button onClick={() => setHiddenMessage(message)} className={styles.close}>
                     ×
                 </button>
             </div>
