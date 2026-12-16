@@ -32,7 +32,7 @@ Navigate to the backend and install dependencies:
 
 ```bash
 cd backend
-python -m venv venv
+python3 -m venv venv
 # Windows:
 venv\Scripts\activate
 # Linux/Mac:
@@ -61,7 +61,7 @@ Use the **Orchestrator** to manage API, Consumers, and Sensors automatically:
 python orchestrator.py
 ```
 
-_The orchestrator handles process resurrection and logging (see `backend/logs/`)._
+_The orchestrator handles process resurrection and logging (see `backend/logs/`). If `backend/venv` exists, it is used automatically even when the virtualenv is not activated. To run individual scripts, activate the virtualenv first or use `venv/bin/python <script>.py`._
 
 ### 2. Create User
 We need to register an user to be able to access the dashboard.

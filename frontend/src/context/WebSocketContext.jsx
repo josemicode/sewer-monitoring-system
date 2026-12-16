@@ -1,8 +1,10 @@
 import React, { createContext, useState, useEffect, useContext, useRef } from 'react';
+import { useAuth } from './AuthContext';
 
 const WebSocketContext = createContext(null);
 
 export const WebSocketProvider = ({ children }) => {
+    const { user } = useAuth();
     const [lastMessage, setLastMessage] = useState(null);
     const [sensors, setSensors] = useState({});
     const [isConnected, setIsConnected] = useState(false);
@@ -12,7 +14,7 @@ export const WebSocketProvider = ({ children }) => {
         try {
             const saved = localStorage.getItem('sensor_alerts');
             return saved ? JSON.parse(saved) : [];
-        } catch (e) {
+        } catch {
             return [];
         }
     });
@@ -27,7 +29,7 @@ export const WebSocketProvider = ({ children }) => {
                 'sensor_2': 28.0,
                 'sensor_3': 28.0
             };
-        } catch (e) {
+        } catch {
             return {
                 'sensor_0': 28.0,
                 'sensor_1': 28.0,
@@ -66,15 +68,25 @@ export const WebSocketProvider = ({ children }) => {
     }, [thresholds]);
 
     useEffect(() => {
-        const connect = () => {
-            ws.current = new WebSocket('ws://localhost:8000/ws');
+        if (!user) {
+            return;
+        }
 
-            ws.current.onopen = () => {
+        let isActive = true;
+        let reconnectTimer = null;
+
+        const connect = () => {
+            if (!isActive) return;
+            const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+            const socket = new WebSocket(`${protocol}://${window.location.hostname}:8000/ws`);
+            ws.current = socket;
+
+            socket.onopen = () => {
                 console.log('WebSocket Connected');
                 setIsConnected(true);
             };
 
-            ws.current.onmessage = (event) => {
+            socket.onmessage = (event) => {
                 try {
                     let data = JSON.parse(event.data);
 
@@ -128,27 +140,32 @@ export const WebSocketProvider = ({ children }) => {
                 }
             };
 
-            ws.current.onclose = () => {
+            socket.onclose = () => {
+                if (!isActive || ws.current !== socket) return;
                 console.log('WebSocket Disconnected');
                 setIsConnected(false);
-                // Retry connection
-                setTimeout(connect, 3000);
+                reconnectTimer = setTimeout(connect, 3000);
             };
 
-            ws.current.onerror = (error) => {
+            socket.onerror = (error) => {
                 console.error('WebSocket Error:', error);
-                ws.current.close();
+                socket.close();
             };
         };
 
         connect();
 
         return () => {
+            isActive = false;
+            if (reconnectTimer) clearTimeout(reconnectTimer);
             if (ws.current) {
+                ws.current.onclose = null;
+                ws.current.onerror = null;
                 ws.current.close();
+                ws.current = null;
             }
         };
-    }, []);
+    }, [user]);
 
     return (
         <WebSocketContext.Provider value={{ lastMessage, sensors, isConnected, alerts, thresholds, updateThreshold, acknowledgeAlert }}>
@@ -157,4 +174,5 @@ export const WebSocketProvider = ({ children }) => {
     );
 };
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const useWebSocket = () => useContext(WebSocketContext);
