@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { useWebSocket } from '../../context/WebSocketContext';
 import { getHistoryRaw, getHistoryAggregated, getSystemStatus } from '../../api';
@@ -34,11 +34,7 @@ const Dashboard = () => {
         return () => clearInterval(interval);
     }, []);
 
-    useEffect(() => {
-        loadHistoricalData();
-    }, [timeRange]);
-
-    const loadHistoricalData = async () => {
+    const loadHistoricalData = useCallback(async () => {
         setLoading(true);
         try {
             // Load raw data for each sensor
@@ -62,13 +58,11 @@ const Dashboard = () => {
             console.error('Error loading data:', error);
         }
         setLoading(false);
-    };
+    }, [timeRange, showAggregated]);
 
     useEffect(() => {
-        if (showAggregated) {
-            loadHistoricalData();
-        }
-    }, [showAggregated]);
+        loadHistoricalData();
+    }, [loadHistoricalData]);
 
     // Prepare unified chart data
     const chartData = React.useMemo(() => {
