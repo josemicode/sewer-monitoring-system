@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 
 # Configuration
-KAFKA_BOOTSTRAP_SERVERS = 'localhost:29092'
+KAFKA_BOOTSTRAP_SERVERS = '127.0.0.1:29092'
 TOPIC_NAME = 'sensor_stream'
 
 def sensor_simulation(sensor_id, lock):

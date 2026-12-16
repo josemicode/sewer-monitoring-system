@@ -23,7 +23,7 @@ import uvicorn
 load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 
 # Configuration
-KAFKA_BOOTSTRAP_SERVERS = 'localhost:29092'
+KAFKA_BOOTSTRAP_SERVERS = '127.0.0.1:29092'
 TOPIC_NAME = 'sensor_stream'
 INFLUXDB_URL_PRIMARY = "http://localhost:8086"
 INFLUXDB_URL_SECONDARY = "http://localhost:8087"
@@ -100,7 +100,7 @@ def get_influx_query_api():
 #* --- Helpers ---
 #? Why is it async?
 # Because it's a database operation, which is an I/O operation and can block the event loop.
-async def log_alarm(db: Session, sensor_id: str, value: float) -> AlarmLog:
+def log_alarm(db: Session, sensor_id: str, value: float) -> AlarmLog:
     #* Log an alarm to SQLite if it's a new high value.
     # Simple logic: Log every violation. If it was in production, I might debounce this.
     alarm = AlarmLog(sensor_id=sensor_id, value=value, threshold=ALERT_THRESHOLD, acknowledged=False, timestamp=datetime.utcnow())
@@ -122,7 +122,11 @@ def get_consumer_lag(group_id: str) -> int:
         # However, AdminClient doesn't have a simple "get partitions" for a topic without describing.
         # A simpler way with AdminClient is list_consumer_group_offsets.
         
-        group_offsets = admin_client.list_consumer_group_offsets(group_id)
+        if hasattr(admin_client, "list_group_offsets"):
+            result = admin_client.list_group_offsets(group_id)
+            group_offsets = result.get(group_id, result)
+        else:
+            group_offsets = admin_client.list_consumer_group_offsets(group_id)
         
         if not group_offsets:
             return 0
@@ -333,17 +337,21 @@ def acknowledge_alarm(alarm_id: int, db: Session = Depends(get_db)):
     db.commit()
     return {"status": "success", "message": f"Alarm {alarm_id} acknowledged"}
 
+class CreateUserRequest(BaseModel):
+    username: str
+    password_hash: str
+
 @app.post("/users/")
 #? How to create a user?
 # curl -X POST "http://localhost:8000/users/" -H "Content-Type: application/json" -d '{"username": "testuser", "password_hash": "testpass"}'
-def create_user(username: str, password_hash: str, db: Session = Depends(get_db)):
+def create_user(request: CreateUserRequest, db: Session = Depends(get_db)):
     # Very basic user creation
-    user = User(username=username, password_hash=password_hash)
+    user = User(username=request.username, password_hash=request.password_hash)
     try:
         db.add(user)
         db.commit()
         db.refresh(user)
-        return user
+        return {"id": user.id, "username": user.username}
     except Exception:
         db.rollback()
         raise HTTPException(status_code=400, detail="User already exists")
