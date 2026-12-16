@@ -4,6 +4,8 @@ import sys
 import os
 import signal
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 # Define the scripts to run
 SCRIPTS = {
     "producers": "producers.py",
@@ -11,12 +13,50 @@ SCRIPTS = {
     "api": "api.py"
 }
 
+REQUIRED_MODULES = (
+    "kafka",
+    "influxdb_client",
+    "fastapi",
+    "uvicorn",
+    "sqlalchemy",
+    "aiokafka",
+    "dotenv",
+    "pydantic",
+)
+
 processes = {}
+
+def get_python_executable():
+    """Prefer the project virtualenv if it exists, otherwise use the current interpreter."""
+    candidates = [
+        os.path.join(BASE_DIR, "venv", "bin", "python"),
+        os.path.join(BASE_DIR, "venv", "Scripts", "python.exe"),
+    ]
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return sys.executable
+
+PYTHON_EXECUTABLE = get_python_executable()
+
+def check_dependencies():
+    """Fail fast with an actionable error instead of restart-looping missing imports."""
+    import_line = "import " + ", ".join(REQUIRED_MODULES)
+    result = subprocess.run(
+        [PYTHON_EXECUTABLE, "-c", import_line],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(f"Python dependencies are missing for {PYTHON_EXECUTABLE}.")
+        if result.stderr.strip():
+            print(result.stderr.strip().splitlines()[-1])
+        print("Create and activate the virtualenv, then install requirements (see README).")
+        raise SystemExit(1)
 
 def start_process(name, script_name):
     """Starts a process and stores the handle."""
-    # Using sys.executable ensures we use the same python interpreter
-    cmd = [sys.executable, script_name]
+    cmd = [PYTHON_EXECUTABLE, script_name]
     print(f"Starting {name}...")
     
     # Open log file
@@ -36,8 +76,8 @@ def start_process(name, script_name):
 def main():
     # Ensure we are in the correct directory
     # This script is in backend/, and assumes other scripts are in the same dir
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    os.chdir(script_dir)
+    os.chdir(BASE_DIR)
+    check_dependencies()
 
     # Initial start
     for name, script in SCRIPTS.items():
