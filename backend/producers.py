@@ -13,6 +13,7 @@ load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 # Configuration
 KAFKA_BOOTSTRAP_SERVERS = '127.0.0.1:29092'
 TOPIC_NAME = 'sensor_stream'
+SINE_PERIOD_SECONDS = 30
 
 def sensor_simulation(sensor_id, lock):
     """
@@ -35,10 +36,9 @@ def sensor_simulation(sensor_id, lock):
             # Align timestamp to the nearest second for graph alignment
             now = datetime.now(timezone.utc)
             timestamp = now.replace(microsecond=0).isoformat()
-            # Generate Sine wave value based on time
-            # Using time.time() ensures the wave progresses
-            # Restore phase shift as per user request, but keep amplitude variation
-            value = math.sin(time.time() + sensor_id) * (10 + sensor_id * 2) + 20 # Base 20, amplitude 10
+            # Generate a slower sine wave (~30s period) so charts stay readable
+            phase = (2 * math.pi * time.time() / SINE_PERIOD_SECONDS) + sensor_id
+            value = math.sin(phase) * (10 + sensor_id * 2) + 20 # Base 20, amplitude 10
             
             data = {
                 "sensor_id": f"sensor_{sensor_id}",
