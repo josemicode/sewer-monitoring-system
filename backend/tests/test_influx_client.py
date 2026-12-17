@@ -37,28 +37,41 @@ def fake_client(monkeypatch):
     return FakeClient
 
 
-def test_query_api_dependency_closes_client(fake_client):
-    fake_client.ping_results = [True]
+def test_query_apis_dependency_closes_all_clients(fake_client):
+    fake_client.ping_results = [True, True]
 
-    dep = api.get_influx_query_api()
-    query_api = next(dep)
-    assert query_api == ("query", api.INFLUXDB_URL_PRIMARY)
+    dep = api.get_influx_query_apis()
+    query_apis = next(dep)
+    assert query_apis == [
+        (api.INFLUXDB_URL_PRIMARY, ("query", api.INFLUXDB_URL_PRIMARY)),
+        (api.INFLUXDB_URL_SECONDARY, ("query", api.INFLUXDB_URL_SECONDARY)),
+    ]
 
     with pytest.raises(StopIteration):
         next(dep)
 
-    assert fake_client.instances[0].closed
+    assert all(client.closed for client in fake_client.instances)
 
 
-def test_query_api_dependency_closes_client_when_endpoint_raises(fake_client):
-    fake_client.ping_results = [True]
+def test_query_apis_dependency_closes_clients_when_endpoint_raises(fake_client):
+    fake_client.ping_results = [True, False]
 
-    dep = api.get_influx_query_api()
+    dep = api.get_influx_query_apis()
     next(dep)
     with pytest.raises(RuntimeError):
         dep.throw(RuntimeError("boom"))
 
     assert fake_client.instances[0].closed
+
+
+def test_get_influx_client_returns_primary_and_closes_unused_secondary(fake_client):
+    fake_client.ping_results = [True, True]
+
+    client = api.get_influx_client()
+
+    assert client.url == api.INFLUXDB_URL_PRIMARY
+    assert not fake_client.instances[0].closed
+    assert fake_client.instances[1].closed
 
 
 def test_get_influx_client_closes_failed_ping_and_uses_secondary(fake_client):

@@ -1,6 +1,7 @@
 import json
 import os
 import asyncio
+import math
 import random
 from datetime import datetime, timedelta
 from typing import List, Optional
@@ -80,15 +81,17 @@ def get_db() -> Session:
     finally:
         db.close()
 
-def get_influx_client():
+def get_influx_clients():
     urls = [INFLUXDB_URL_PRIMARY, INFLUXDB_URL_SECONDARY]
+    clients = []
     for url in urls:
         client = None
         try:
             client = InfluxDBClient(url=url, token=INFLUXDB_TOKEN, org=INFLUXDB_ORG)
             if client.ping():
                 print(f"Connected to InfluxDB at {url}")
-                return client
+                clients.append((url, client))
+                continue
             client.close()
         except Exception as e:
             if client is not None:
@@ -97,15 +100,24 @@ def get_influx_client():
                 except Exception:
                     pass
             print(f"Failed to connect to InfluxDB at {url}: {e}")
-            continue
-    raise HTTPException(status_code=503, detail="Could not connect to any InfluxDB instance")
+    if not clients:
+        raise HTTPException(status_code=503, detail="Could not connect to any InfluxDB instance")
+    return clients
 
-def get_influx_query_api():
-    client = get_influx_client()
-    try:
-        yield client.query_api()
-    finally:
+def get_influx_client():
+    clients = get_influx_clients()
+    primary_url, primary_client = clients[0]
+    for _, client in clients[1:]:
         client.close()
+    return primary_client
+
+def get_influx_query_apis():
+    clients = get_influx_clients()
+    try:
+        yield [(url, client.query_api()) for url, client in clients]
+    finally:
+        for _, client in clients:
+            client.close()
 
 #* --- Helpers ---
 #? Why is it async?
@@ -252,64 +264,84 @@ Params:
     aggregation: str = "hour", # minute, hour, day
     query_api: QueryApi = Depends(get_influx_query_api) # InfluxDB Query API dependency
 '''
+def _floor_window(timestamp, window_period):
+    step_seconds = {"1m": 60, "1h": 3600, "1d": 86400}[window_period]
+    epoch = datetime(1970, 1, 1, tzinfo=timestamp.tzinfo)
+    seconds = (timestamp - epoch).total_seconds()
+    return epoch + timedelta(seconds=math.floor(seconds / step_seconds) * step_seconds)
+
+def _query_raw_readings(query_apis, query, start_date):
+    readings = {}
+    errors = []
+    for url, query_api in query_apis:
+        try:
+            result = query_api.query(query=query, org=INFLUXDB_ORG)
+        except Exception as e:
+            errors.append(e)
+            print(f"Failed to query InfluxDB at {url}: {e}")
+            continue
+        for table in result or []:
+            for record in table.records:
+                sensor_id = record.values.get("sensor_id")
+                timestamp = record.get_time()
+                value = record.get_value()
+                if sensor_id is None or timestamp is None or value is None:
+                    continue
+                readings[(sensor_id, timestamp)] = value
+    if not readings and errors:
+        raise HTTPException(status_code=503, detail="Could not query any InfluxDB instance")
+    return readings
+
+def _aggregate_readings(readings, window_period):
+    buckets = {}
+    for (sensor_id, timestamp), value in readings.items():
+        bucket_time = _floor_window(timestamp, window_period)
+        buckets.setdefault((sensor_id, bucket_time), []).append(float(value))
+
+    output = []
+    for (sensor_id, bucket_time), values in sorted(
+        buckets.items(), key=lambda item: (item[0][1], item[0][0])
+    ):
+        count = len(values)
+        mean = sum(values) / count
+        variance = sum((v - mean) ** 2 for v in values) / count
+        output.append({
+            "time": bucket_time,
+            "sensor_id": sensor_id,
+            "min": min(values),
+            "max": max(values),
+            "avg": mean,
+            "std": math.sqrt(variance),
+        })
+    return output
+
 @app.get("/history/aggregated")
-def get_history_aggregated(start_date: str, aggregation: str = "hour", query_api = Depends(get_influx_query_api)):
+def get_history_aggregated(start_date: str, aggregation: str = "hour", query_apis = Depends(get_influx_query_apis)):
     '''
-    Query InfluxDB for aggregated statistics.
+    Query both InfluxDB instances for aggregated statistics.
     start_date example: '-1d', '-1h' or ISO string.
     '''
-    
-    # Map aggregation to Flux window period
     window_map = {"minute": "1m", "hour": "1h", "day": "1d"}
     window_period = window_map.get(aggregation, "1h")
-    
-    # Construct Flux Query
-    # Use union and pivot to get all stats in one go and ensure time alignment
     query = f'''
-    base = from(bucket: "{INFLUXDB_BUCKET}")
+    from(bucket: "{INFLUXDB_BUCKET}")
       |> range(start: {start_date})
       |> filter(fn: (r) => r["_measurement"] == "sensor_reading")
       |> filter(fn: (r) => r["_field"] == "value")
-      |> group(columns: ["sensor_id"])
-
-    min = base |> aggregateWindow(every: {window_period}, fn: min, createEmpty: false) |> map(fn: (r) => ({{r with _field: "min"}}))
-    max = base |> aggregateWindow(every: {window_period}, fn: max, createEmpty: false) |> map(fn: (r) => ({{r with _field: "max"}}))
-    mean = base |> aggregateWindow(every: {window_period}, fn: mean, createEmpty: false) |> map(fn: (r) => ({{r with _field: "mean"}}))
-    std = base |> aggregateWindow(every: {window_period}, fn: stddev, createEmpty: false) |> map(fn: (r) => ({{r with _field: "std"}}))
-
-    union(tables: [min, max, mean, std])
-      |> pivot(rowKey:["_time", "sensor_id"], columnKey: ["_field"], valueColumn: "_value")
     '''
 
-    result = query_api.query(query=query, org=INFLUXDB_ORG)
+    readings = _query_raw_readings(query_apis, query, start_date)
+    output = _aggregate_readings(readings, window_period)
 
-    if not result:
-        # I should raise an exception here. 404 Not Found, meaning no data was found for the specified time range
-        raise HTTPException(status_code=404, detail="No data found for the specified time range. Ensure producers.py is running.")
-
-    output = []
-    for table in result:
-        for record in table.records:
-            output.append({
-                "time": record.get_time(),
-                "sensor_id": record.values.get("sensor_id"),
-                "min": record.values.get("min"),
-                "max": record.values.get("max"),
-                "avg": record.values.get("mean"),
-                "std": record.values.get("std")
-            })
-    
-    #? Why do we raise the same exception here?
-    # In case the query returns an empty list.
     if not output:
-         raise HTTPException(status_code=404, detail="No data found for the specified time range. Ensure producers.py is running.")
+        raise HTTPException(status_code=404, detail="No data found for the specified time range. Ensure producers.py is running.")
 
     return output
 
 @app.get("/history/raw")
-def get_history_raw(sensor_id: str, start_date: str, query_api = Depends(get_influx_query_api)):
+def get_history_raw(sensor_id: str, start_date: str, query_apis = Depends(get_influx_query_apis)):
     '''
-    Query InfluxDB for raw sensor data.
+    Query both InfluxDB instances for raw sensor data and merge duplicates.
     '''
     query = f'''
     from(bucket: "{INFLUXDB_BUCKET}")
@@ -318,23 +350,19 @@ def get_history_raw(sensor_id: str, start_date: str, query_api = Depends(get_inf
       |> filter(fn: (r) => r["_field"] == "value")
       |> filter(fn: (r) => r["sensor_id"] == "{sensor_id}")
     '''
-    
-    result = query_api.query(query=query, org=INFLUXDB_ORG)
-    
-    if not result:
-        raise HTTPException(status_code=404, detail="No data found for the specified time range and sensor. Are producers.py running?")
 
-    output = []
-    for table in result:
-        for record in table.records:
-            output.append({
-                "time": record.get_time(),
-                "value": record.get_value()
-            })
-            
+    readings = _query_raw_readings(query_apis, query, start_date)
+    output = [
+        {"time": timestamp, "value": value}
+        for (reading_sensor_id, timestamp), value in sorted(
+            readings.items(), key=lambda item: item[0][1]
+        )
+        if reading_sensor_id == sensor_id
+    ]
+
     if not output:
         raise HTTPException(status_code=404, detail="No data found for the specified time range and sensor. Ensure producers.py is running.")
-        
+
     return output
 
 @app.post("/acknowledge/{alarm_id}")
