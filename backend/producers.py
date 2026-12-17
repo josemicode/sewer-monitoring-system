@@ -19,14 +19,16 @@ SINE_PERIOD_SECONDS = 30
 def _stop_requested(signum, frame):
     raise KeyboardInterrupt
 
+def _install_worker_signal_handlers():
+    signal.signal(signal.SIGTERM, _stop_requested)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
 def sensor_simulation(sensor_id, lock):
     """
     Simulates a sensor generating sine wave data.
     Runs in a separate process.
     """
-    # Convert termination signals from the parent into a graceful exit.
-    signal.signal(signal.SIGTERM, _stop_requested)
-    signal.signal(signal.SIGINT, _stop_requested)
+    _install_worker_signal_handlers()
 
     # Initialize Kafka Producer per process (best practice for multiprocessing)
     # KafkaProducer is not fork-safe, so we create it inside the process
@@ -73,7 +75,10 @@ def sensor_simulation(sensor_id, lock):
             with open(log_file, "a") as f:
                 f.write(f"Process-{sensor_id} Error: {str(e)}\n")
     finally:
-        producer.close()
+        try:
+            producer.close()
+        except KeyboardInterrupt:
+            pass
 
 def stop_processes(processes, timeout=5):
     for p in processes:
