@@ -64,7 +64,8 @@ python orchestrator.py
 _The orchestrator handles process resurrection and logging (see `backend/logs/`). If `backend/venv` exists, it is used automatically even when the virtualenv is not activated. To run individual scripts, activate the virtualenv first or use `venv/bin/python <script>.py`._
 
 ### 2. Create User
-We need to register an user to be able to access the dashboard.
+
+Users can register from the login page with the **Sign Up** button, or via the API:
 
 ```bash
 curl -X POST "http://localhost:8000/users/" -H "Content-Type: application/json" -d '{"username": "testuser", "password": "testpass123"}'

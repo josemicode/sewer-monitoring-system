@@ -1,5 +1,5 @@
 import React, { createContext, useState, useContext } from 'react';
-import { loginUser, logoutUser, TOKEN_STORAGE_KEY } from '../api';
+import { createUser, loginUser, logoutUser, TOKEN_STORAGE_KEY } from '../api';
 
 const AuthContext = createContext(null);
 
@@ -30,6 +30,19 @@ export const AuthProvider = ({ children }) => {
         }
     };
 
+    const signup = async (username, password) => {
+        try {
+            await createUser(username, password);
+        } catch (error) {
+            const detail = error.response?.data?.detail;
+            if (Array.isArray(detail)) {
+                return { success: false, error: detail[0]?.msg || 'Sign up failed' };
+            }
+            return { success: false, error: detail || 'Sign up failed' };
+        }
+        return login(username, password);
+    };
+
     const logout = async () => {
         try {
             await logoutUser();
@@ -42,7 +55,7 @@ export const AuthProvider = ({ children }) => {
     };
 
     return (
-        <AuthContext.Provider value={{ user, login, logout, loading }}>
+        <AuthContext.Provider value={{ user, login, signup, logout, loading }}>
             {!loading && children}
         </AuthContext.Provider>
     );
