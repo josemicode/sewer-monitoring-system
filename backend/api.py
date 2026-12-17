@@ -83,19 +83,29 @@ def get_db() -> Session:
 def get_influx_client():
     urls = [INFLUXDB_URL_PRIMARY, INFLUXDB_URL_SECONDARY]
     for url in urls:
+        client = None
         try:
             client = InfluxDBClient(url=url, token=INFLUXDB_TOKEN, org=INFLUXDB_ORG)
             if client.ping():
                 print(f"Connected to InfluxDB at {url}")
                 return client
+            client.close()
         except Exception as e:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
             print(f"Failed to connect to InfluxDB at {url}: {e}")
             continue
     raise HTTPException(status_code=503, detail="Could not connect to any InfluxDB instance")
 
 def get_influx_query_api():
     client = get_influx_client()
-    return client.query_api()
+    try:
+        yield client.query_api()
+    finally:
+        client.close()
 
 #* --- Helpers ---
 #? Why is it async?
