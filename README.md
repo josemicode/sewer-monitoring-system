@@ -67,8 +67,18 @@ _The orchestrator handles process resurrection and logging (see `backend/logs/`)
 We need to register an user to be able to access the dashboard.
 
 ```bash
-curl -X POST "http://localhost:8000/users/" -H "Content-Type: application/json" -d '{"username": "testuser", "password_hash": "testpass"}'
+curl -X POST "http://localhost:8000/users/" -H "Content-Type: application/json" -d '{"username": "testuser", "password": "testpass123"}'
 ```
+
+Passwords are hashed with bcrypt and never stored in plaintext. Password must be at least 8 characters. Existing plaintext rows from older databases are converted on successful login.
+
+Log in to obtain a bearer token:
+
+```bash
+curl -X POST "http://localhost:8000/login" -H "Content-Type: application/json" -d '{"username": "testuser", "password": "testpass123"}'
+```
+
+Protected endpoints (`/history/*`, `/acknowledge/*`, `/system/status`, `/logout`) require `Authorization: Bearer <token>`. The WebSocket endpoint requires the token via `access_token` query parameter; the frontend attaches it automatically.
 
 ### 3. Start Frontend Client
 
@@ -91,7 +101,8 @@ Access the dashboard at **http://localhost:5173**.
 
 ### API & Tools
 
-- **Swagger UI**: [http://localhost:8000/docs](http://localhost:8000/docs) - Test API endpoints directly.
+- **Swagger UI**: [http://localhost:8000/docs](http://localhost:8000/docs) - Test API endpoints directly. Use the login response token with the Authorize button.
+- **CORS**: Allowed frontend origins are configured with `CORS_ALLOW_ORIGINS` in `.env` (defaults to `http://localhost:5173,http://127.0.0.1:5173`).
 - **InfluxDB UI**: [http://localhost:8086](http://localhost:8086) - Login with credentials from `.env`.
 - **Portainer**: [http://localhost:9000](http://localhost:9000) - Manage Docker containers.
 

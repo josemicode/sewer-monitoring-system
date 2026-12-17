@@ -1,6 +1,7 @@
 import axios from 'axios';
 
 const API_URL = `http://${window.location.hostname}:8000`;
+export const TOKEN_STORAGE_KEY = 'auth_token';
 
 const api = axios.create({
     baseURL: API_URL,
@@ -9,9 +10,29 @@ const api = axios.create({
     },
 });
 
+api.interceptors.request.use((config) => {
+    const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+});
+
+export const getAuthToken = () => localStorage.getItem(TOKEN_STORAGE_KEY);
+
 export const loginUser = async (username, password) => {
     const response = await api.post('/login', { username, password });
     return response.data;
+};
+
+export const logoutUser = async () => {
+    await api.post('/logout');
+};
+
+export const getWebSocketUrl = () => {
+    const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    const token = getAuthToken();
+    return `${protocol}://${window.location.hostname}:8000/ws?access_token=${encodeURIComponent(token || '')}`;
 };
 
 export const getHistoryAggregated = async (startDate, aggregation = 'hour') => {

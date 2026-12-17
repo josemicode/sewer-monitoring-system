@@ -1,14 +1,18 @@
 import json
 import os
 import asyncio
+import hashlib
 import math
 import random
-from datetime import datetime, timedelta
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from passlib.context import CryptContext
 from sqlalchemy import create_engine, Column, Integer, String, Float, Boolean, DateTime
 #from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import declarative_base
@@ -32,6 +36,15 @@ INFLUXDB_TOKEN = os.getenv("INFLUXDB_TOKEN")
 INFLUXDB_ORG = os.getenv("INFLUXDB_ORG")
 INFLUXDB_BUCKET = os.getenv("INFLUXDB_BUCKET")
 ALERT_THRESHOLD = 28.0  # Trigger alert if value > 28.0
+SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", str(60 * 60 * 24)))
+DEFAULT_FRONTEND_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
+CORS_ALLOW_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ALLOW_ORIGINS", DEFAULT_FRONTEND_ORIGINS).split(",")
+    if origin.strip()
+]
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+bearer_scheme = HTTPBearer(auto_error=False)
 
 # Database Setup (SQLite)
 SQLALCHEMY_DATABASE_URL = "sqlite:///./data/alerts.db"
@@ -46,6 +59,13 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String, unique=True, index=True)
     password_hash = Column(String)
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+    id = Column(Integer, primary_key=True, index=True)
+    token_hash = Column(String, unique=True, index=True)
+    user_id = Column(Integer, index=True)
+    expires_at = Column(DateTime)
 
 class AlarmLog(Base):
     __tablename__ = "alarm_logs"
@@ -63,8 +83,8 @@ app = FastAPI(title="Sewer Monitoring API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=CORS_ALLOW_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -118,6 +138,80 @@ def get_influx_query_apis():
     finally:
         for _, client in clients:
             client.close()
+
+def is_password_hash(value: str) -> bool:
+    return value.startswith(("$2a$", "$2b$", "$2y$"))
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+def hash_password(password: str) -> str:
+    return pwd_context.hash(password)
+
+def verify_password(password: str, stored_password: str) -> bool:
+    if is_password_hash(stored_password):
+        try:
+            return pwd_context.verify(password, stored_password)
+        except ValueError:
+            return False
+    # Backwards compatibility for rows created before password hashing.
+    return secrets.compare_digest(password, stored_password)
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+def create_session(db: Session, user: User) -> dict:
+    token = secrets.token_urlsafe(32)
+    expires_at = utcnow() + timedelta(seconds=SESSION_TTL_SECONDS)
+    session = AuthSession(
+        token_hash=hash_token(token),
+        user_id=user.id,
+        expires_at=expires_at,
+    )
+    db.add(session)
+    db.commit()
+    return {"access_token": token, "token_type": "bearer", "expires_at": expires_at}
+
+def get_session_user(token: Optional[str], db: Session) -> Optional[User]:
+    if not token:
+        return None
+    session = (
+        db.query(AuthSession)
+        .filter(AuthSession.token_hash == hash_token(token))
+        .first()
+    )
+    if not session or session.expires_at <= utcnow():
+        if session:
+            db.delete(session)
+            db.commit()
+        return None
+    user = db.query(User).filter(User.id == session.user_id).first()
+    if not user:
+        db.delete(session)
+        db.commit()
+    return user
+
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    if not credentials or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+        raise HTTPException(
+            status_code=401,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    user = get_session_user(credentials.credentials, db)
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+def authenticate_websocket_token(token: Optional[str], db: Session) -> Optional[User]:
+    return get_session_user(token, db)
 
 #* --- Helpers ---
 #? Why is it async?
@@ -190,6 +284,15 @@ def get_consumer_lag(group_id: str) -> int:
 # When a client connects to the WebSocket endpoint, every time a new message is received, and when the client disconnects.
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket, db: Session = Depends(get_db)):
+    auth_header = websocket.headers.get("authorization", "")
+    token = None
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+    token = token or websocket.query_params.get("access_token")
+    user = authenticate_websocket_token(token, db)
+    if not user:
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     
     '''
@@ -316,7 +419,12 @@ def _aggregate_readings(readings, window_period):
     return output
 
 @app.get("/history/aggregated")
-def get_history_aggregated(start_date: str, aggregation: str = "hour", query_apis = Depends(get_influx_query_apis)):
+def get_history_aggregated(
+    start_date: str,
+    aggregation: str = "hour",
+    query_apis = Depends(get_influx_query_apis),
+    current_user: User = Depends(get_current_user),
+):
     '''
     Query both InfluxDB instances for aggregated statistics.
     start_date example: '-1d', '-1h' or ISO string.
@@ -339,7 +447,12 @@ def get_history_aggregated(start_date: str, aggregation: str = "hour", query_api
     return output
 
 @app.get("/history/raw")
-def get_history_raw(sensor_id: str, start_date: str, query_apis = Depends(get_influx_query_apis)):
+def get_history_raw(
+    sensor_id: str,
+    start_date: str,
+    query_apis = Depends(get_influx_query_apis),
+    current_user: User = Depends(get_current_user),
+):
     '''
     Query both InfluxDB instances for raw sensor data and merge duplicates.
     '''
@@ -366,7 +479,11 @@ def get_history_raw(sensor_id: str, start_date: str, query_apis = Depends(get_in
     return output
 
 @app.post("/acknowledge/{alarm_id}")
-def acknowledge_alarm(alarm_id: int, db: Session = Depends(get_db)):
+def acknowledge_alarm(
+    alarm_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     alarm = db.query(AlarmLog).filter(AlarmLog.id == alarm_id).first()
     if not alarm:
         raise HTTPException(status_code=404, detail="Alarm not found")
@@ -376,15 +493,12 @@ def acknowledge_alarm(alarm_id: int, db: Session = Depends(get_db)):
     return {"status": "success", "message": f"Alarm {alarm_id} acknowledged"}
 
 class CreateUserRequest(BaseModel):
-    username: str
-    password_hash: str
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=8)
 
 @app.post("/users/")
-#? How to create a user?
-# curl -X POST "http://localhost:8000/users/" -H "Content-Type: application/json" -d '{"username": "testuser", "password_hash": "testpass"}'
 def create_user(request: CreateUserRequest, db: Session = Depends(get_db)):
-    # Very basic user creation
-    user = User(username=request.username, password_hash=request.password_hash)
+    user = User(username=request.username, password_hash=hash_password(request.password))
     try:
         db.add(user)
         db.commit()
@@ -394,8 +508,6 @@ def create_user(request: CreateUserRequest, db: Session = Depends(get_db)):
         db.rollback()
         raise HTTPException(status_code=400, detail="User already exists")
 
-#? Why use Pydantic models?
-# It benefits from type checking and validation
 class LoginRequest(BaseModel):
     username: str
     password: str
@@ -404,13 +516,35 @@ class LoginRequest(BaseModel):
 def login(request: LoginRequest, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.username == request.username).first()
 
-    if not user or user.password_hash != request.password:
+    if not user or not verify_password(request.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
-    return {"username": user.username, "id": user.id}
+    if not is_password_hash(user.password_hash):
+        user.password_hash = hash_password(request.password)
+        db.commit()
+
+    session_data = create_session(db, user)
+    return {"username": user.username, "id": user.id, **session_data}
+
+@app.post("/logout")
+def logout(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if credentials:
+        session = (
+            db.query(AuthSession)
+            .filter(AuthSession.token_hash == hash_token(credentials.credentials))
+            .first()
+        )
+        if session:
+            db.delete(session)
+            db.commit()
+    return {"status": "success"}
 
 @app.get("/system/status")
-def get_system_status():
+def get_system_status(current_user: User = Depends(get_current_user)):
     """
     Returns system health metrics, including consumer lag.
     """
@@ -419,7 +553,7 @@ def get_system_status():
     return {
         "status": "ok",
         "consumer_lag": lag,
-        "timestamp": datetime.utcnow()
+        "timestamp": utcnow()
     }
 
 if __name__ == "__main__":

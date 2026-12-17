@@ -61,6 +61,7 @@ const Dashboard = () => {
     }, [timeRange, showAggregated]);
 
     useEffect(() => {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         loadHistoricalData();
     }, [loadHistoricalData]);
 
