@@ -1,4 +1,5 @@
 import multiprocessing
+import signal
 import time
 import json
 import math
@@ -15,11 +16,20 @@ KAFKA_BOOTSTRAP_SERVERS = '127.0.0.1:29092'
 TOPIC_NAME = 'sensor_stream'
 SINE_PERIOD_SECONDS = 30
 
+def _stop_requested(signum, frame):
+    raise KeyboardInterrupt
+
+def _install_worker_signal_handlers():
+    signal.signal(signal.SIGTERM, _stop_requested)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
 def sensor_simulation(sensor_id, lock):
     """
     Simulates a sensor generating sine wave data.
     Runs in a separate process.
     """
+    _install_worker_signal_handlers()
+
     # Initialize Kafka Producer per process (best practice for multiprocessing)
     # KafkaProducer is not fork-safe, so we create it inside the process
     producer = KafkaProducer(
@@ -65,9 +75,26 @@ def sensor_simulation(sensor_id, lock):
             with open(log_file, "a") as f:
                 f.write(f"Process-{sensor_id} Error: {str(e)}\n")
     finally:
-        producer.close()
+        try:
+            producer.close()
+        except KeyboardInterrupt:
+            pass
+
+def stop_processes(processes, timeout=5):
+    for p in processes:
+        if p.is_alive():
+            p.terminate()
+    deadline = time.monotonic() + timeout
+    for p in processes:
+        p.join(max(0, deadline - time.monotonic()))
+        if p.is_alive():
+            p.kill()
+            p.join()
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _stop_requested)
+    signal.signal(signal.SIGINT, _stop_requested)
+
     # Create a shared lock for file writing
     file_lock = multiprocessing.Lock()
     
@@ -77,19 +104,19 @@ if __name__ == "__main__":
     print(f"Starting {num_sensors} sensor processes...")
     print("Press Ctrl+C to stop.")
     
-    # Spawn processes
-    for i in range(num_sensors):
-        p = multiprocessing.Process(target=sensor_simulation, args=(i, file_lock))
-        p.start()
-        processes.append(p)
-        
     try:
+        # Spawn processes
+        for i in range(num_sensors):
+            p = multiprocessing.Process(target=sensor_simulation, args=(i, file_lock))
+            p.start()
+            processes.append(p)
+            
         # Keep main process alive to monitor children
         for p in processes:
             p.join()
     except KeyboardInterrupt:
         print("\nStopping processes...")
-        for p in processes:
-            p.terminate()
-            p.join()
-        print("All processes stopped.")
+    finally:
+        stop_processes(processes)
+        if processes:
+            print("All processes stopped.")

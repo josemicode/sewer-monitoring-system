@@ -54,6 +54,44 @@ def check_dependencies():
         print("Create and activate the virtualenv, then install requirements (see README).")
         raise SystemExit(1)
 
+def signal_process_group(pgid, sig):
+    """Signal the whole service process group so worker children are included."""
+    if pgid is None:
+        return
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
+
+def ensure_process_group_leader(p):
+    """Make the service itself the process-group leader when safe to do so."""
+    try:
+        os.setpgid(p.pid, p.pid)
+        return True
+    except (PermissionError, ProcessLookupError):
+        # If the child already exec'd, it may already be the group leader.
+        try:
+            return os.getpgid(p.pid) == p.pid
+        except ProcessLookupError:
+            return False
+
+def stop_process(name, p, pgid):
+    """Stop one service and its process group, escalating to SIGKILL if needed."""
+    if p.poll() is not None:
+        signal_process_group(pgid, signal.SIGTERM)
+        return
+    print(f"Terminating {name}...")
+    signal_process_group(pgid, signal.SIGTERM)
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        print(f"Force killing {name}...")
+        signal_process_group(pgid, signal.SIGKILL)
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
 def start_process(name, script_name):
     """Starts a process and stores the handle."""
     cmd = [PYTHON_EXECUTABLE, script_name]
@@ -65,12 +103,13 @@ def start_process(name, script_name):
     log_file = open(log_path, "a")
     
     # Start the process
-    # start_new_session=True ensures the child process is in a new session
-    # and does not receive signals from the controlling terminal (like Ctrl+C).
+    # start_new_session=True puts each service in its own process group,
+    # so termination signals reach worker children too.
     # The orchestrator will manage sending signals to it.
     # We redirect stdout and stderr to the log file to keep the orchestrator output clean.
     p = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
-    processes[name] = (p, log_file)
+    ensure_process_group_leader(p)
+    processes[name] = (p, log_file, p.pid)
     return p
 
 def main():
@@ -78,6 +117,12 @@ def main():
     # This script is in backend/, and assumes other scripts are in the same dir
     os.chdir(BASE_DIR)
     check_dependencies()
+
+    def handle_shutdown(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, handle_shutdown)
+    signal.signal(signal.SIGINT, handle_shutdown)
 
     # Initial start
     for name, script in SCRIPTS.items():
@@ -93,11 +138,15 @@ def main():
             for name, script in SCRIPTS.items():
                 p_info = processes.get(name)
                 if p_info:
-                    p, log_file = p_info
+                    p, log_file, pgid = p_info
                     
                     # Check if process has exited
                     if p.poll() is not None:
                         print(f"SERVICE {name.upper()} DIED. RESTARTING...")
+                        # Clean up any lingering workers in the old process group
+                        signal_process_group(pgid, signal.SIGTERM)
+                        time.sleep(0.2)
+                        signal_process_group(pgid, signal.SIGKILL)
                         # Close old log file handle
                         try:
                             log_file.close()
@@ -108,20 +157,9 @@ def main():
                 
     except KeyboardInterrupt:
         print("\nStopping orchestrator...")
-        # Terminate all processes on exit
         for name, p_info in processes.items():
-            p, log_file = p_info
-            if p.poll() is None:
-                print(f"Terminating {name}...")
-                # Send SIGINT to allow graceful shutdown
-                p.send_signal(signal.SIGINT)
-                try:
-                    p.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    print(f"Force killing {name}...")
-                    p.kill()
-            
-            # Close log file
+            p, log_file, pgid = p_info
+            stop_process(name, p, pgid)
             try:
                 log_file.close()
             except:
