@@ -9,3 +9,5 @@ passlib
 bcrypt
 python-multipart
 websockets
+pytest
+httpx

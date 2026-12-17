@@ -1,33 +1,43 @@
-import React, { createContext, useState, useEffect, useContext } from 'react';
-import { loginUser } from '../api';
+import React, { createContext, useState, useContext } from 'react';
+import { loginUser, logoutUser, TOKEN_STORAGE_KEY } from '../api';
 
 const AuthContext = createContext(null);
 
-export const AuthProvider = ({ children }) => {
-    const [user, setUser] = useState(null);
-    const [loading, setLoading] = useState(true);
-
-    useEffect(() => {
+const loadStoredUser = () => {
+    try {
+        const storedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
         const storedUser = localStorage.getItem('user');
-        if (storedUser) {
-            setUser(JSON.parse(storedUser));
-        }
-        setLoading(false);
-    }, []);
+        return storedToken && storedUser ? JSON.parse(storedUser) : null;
+    } catch {
+        return null;
+    }
+};
+
+export const AuthProvider = ({ children }) => {
+    const [user, setUser] = useState(loadStoredUser);
+    const loading = false;
 
     const login = async (username, password) => {
         try {
             const userData = await loginUser(username, password);
-            setUser(userData);
-            localStorage.setItem('user', JSON.stringify(userData));
+            const { access_token, ...userInfo } = userData;
+            localStorage.setItem(TOKEN_STORAGE_KEY, access_token);
+            localStorage.setItem('user', JSON.stringify(userInfo));
+            setUser(userInfo);
             return { success: true };
         } catch (error) {
             return { success: false, error: error.response?.data?.detail || 'Login failed' };
         }
     };
 
-    const logout = () => {
+    const logout = async () => {
+        try {
+            await logoutUser();
+        } catch {
+            // Token may already be expired; clear local state anyway.
+        }
         setUser(null);
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
         localStorage.removeItem('user');
     };
 
@@ -38,4 +48,5 @@ export const AuthProvider = ({ children }) => {
     );
 };
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const useAuth = () => useContext(AuthContext);

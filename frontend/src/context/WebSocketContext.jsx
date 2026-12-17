@@ -1,5 +1,6 @@
 import React, { createContext, useState, useEffect, useContext, useRef } from 'react';
 import { useAuth } from './AuthContext';
+import { getWebSocketUrl } from '../api';
 
 const WebSocketContext = createContext(null);
 
@@ -77,8 +78,7 @@ export const WebSocketProvider = ({ children }) => {
 
         const connect = () => {
             if (!isActive) return;
-            const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-            const socket = new WebSocket(`${protocol}://${window.location.hostname}:8000/ws`);
+            const socket = new WebSocket(getWebSocketUrl());
             ws.current = socket;
 
             socket.onopen = () => {
