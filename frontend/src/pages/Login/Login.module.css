@@ -91,3 +91,24 @@
     opacity: 0.6;
     cursor: not-allowed;
 }
+
+.secondaryBtn {
+    padding: 0.75rem;
+    background: transparent;
+    color: var(--color-primary);
+    border: 1px solid var(--color-primary);
+    border-radius: var(--radius-md);
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+
+.secondaryBtn:hover:not(:disabled) {
+    background: rgba(124, 58, 237, 0.08);
+}
+
+.secondaryBtn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
